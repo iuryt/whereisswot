@@ -17,6 +17,26 @@ platforms = ["osx-arm64", "linux-64"]
 [tool.pixi.tasks]
 start = "python app.py"
 
+[tool.pixi.feature.test.dependencies]
+pytest = "*"
+nodejs = "*"
+
+[tool.pixi.feature.test.tasks]
+test = "pytest -v tests"
+
+[tool.pixi.feature.fetch.dependencies]
+earthaccess = "*"
+xarray = "*"
+netcdf4 = "*"
+requests = "*"
+
+[tool.pixi.feature.fetch.tasks]
+fetch-validation-data = "python scripts/fetch_validation_data.py"
+
+[tool.pixi.environments]
+test = { features = ["test"], solve-group = "default" }
+fetch = { features = ["fetch"], solve-group = "default" }
+
 [tool.pixi.dependencies]
 flask = ">=3.0.3,<4"
 folium = ">=0.17.0,<0.18"
@@ -28,3 +48,9 @@ matplotlib = ">=3.9.2,<4"
 mapclassify = ">=2.8.1,<3"
 shapely = ">=2.0.6,<3"
 pyproj = ">=3.6.1,<4"
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # raised inside pandas 2.3 with numpy >= 2.5 (e.g. by pd.Timedelta(seconds=...))
+    "ignore:The 'generic' unit for NumPy timedelta is deprecated:DeprecationWarning",
+]
