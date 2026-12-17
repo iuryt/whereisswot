@@ -20,35 +20,49 @@ pixi run start                   # runs on http://0.0.0.0:4242
 
 ## Deployment
 
-The app runs on **Hugging Face Spaces** (Docker SDK). The `Dockerfile` uses a pixi multi-stage build — dependencies come from `pyproject.toml` + `pixi.lock` (single source of truth). Gunicorn serves on port 7860. To deploy, push to the HF Space git remote.
+The app runs on **Hugging Face Spaces** (Docker SDK). The `Dockerfile` uses a pixi multi-stage build — dependencies come from `pyproject.toml` + `pixi.lock` (single source of truth). Gunicorn serves on port 7860. To deploy, push to the HF Space git remote. This is manual: merging to `main` on GitHub does not update the Space.
 
 Render (free tier) serves a redirect only — preserves the old `whereisswot.onrender.com` URL.
 
-There is no test suite or linter configured.
+## Tests
+
+```bash
+pixi run -e test test            # pytest (+ Node for the JS tooltip parity test)
+```
+
+`tests/test_orbit_times.py` checks the predicted science timing against real SWOT data in `tests/data/` (pass start times from 1089 granules, nadir time/lat/lon from 10 granules) and checks the nadir-time model for internal consistency. The fixtures are regenerated with `pixi run -e fetch fetch-validation-data` (needs an Earthdata login in `~/.netrc`); see `tests/data/README.md`. No linter is configured.
+
+The `test` and `fetch` pixi environments are not installed in the Docker image (it runs `pixi install --locked` for the default environment only), but `pixi.lock` must stay in sync after changing them.
 
 ## Architecture
 
 The app has two Python files:
 
 - **`tools.py`** — Data processing and map creation:
-  - `process_orbit_data()` — Loads calval and science orbit shapefiles from `data/external/swot_swath/`, then generates predicted pass times for many cycles by applying fixed time deltas. Returns a single concatenated DataFrame with columns: TIME, CYCLE, ORBIT ("calval"/"science"), PASS, and geometry.
-  - `create_map()` — Filters the pre-computed orbit data by a date range, groups passes by geometry, builds a Folium map colored by "days from start", optionally overlays EEZ boundaries, and adds a layer control + mouse position plugin.
-  - `calculate_time()` — Helper that parses START_TIME strings from shapefiles and converts to absolute timestamps relative to a reference date.
+  - `process_orbit_data()` — Loads calval and science orbit shapefiles from `data/external/swot_swath/`, then generates predicted pass times for many cycles. Science pass starts are `SCIENCE_EPOCH + n * SCIENCE_PASS_SECONDS` (n = global pass index), constants fitted to real pass times. Returns a single concatenated DataFrame with columns: TIME, CYCLE, ORBIT ("calval"/"science"), PASS, and geometry.
+  - `load_nadir_tracks()` — Loads the science nadir ground track with a time offset (seconds after pass start) for every vertex.
+  - `nadir_offset()` / `NADIR_JS` — The same nadir-time lookup in Python (reference, tests) and JavaScript (map tooltip): snap a point onto the pass's nadir track and interpolate the time.
+  - `create_map()` — Filters the pre-computed orbit data by a date range, groups passes by geometry, builds a Folium map colored by "days from start", optionally overlays EEZ boundaries, and adds a layer control + mouse position plugin. With `nadir=`, the swath tooltip shows the predicted nadir time under the cursor (`NadirTimeTooltip`).
 
 - **`app.py`** — Flask routes:
-  - `process_orbit_data()` and EEZ shapefile are loaded **once at module level** (expensive startup).
+  - `process_orbit_data()`, `load_nadir_tracks()` and the EEZ shapefile are loaded **once at module level** (expensive startup).
   - `POST /` validates form input, calls `create_map()`, saves the resulting Folium map to a temp file, stores the path in the session, and renders `index.html` with an iframe pointing to `/show_map`.
   - `GET /show_map` serves the temp map HTML file and deletes it after reading.
 
 ## Key Data Dependencies
 
-- **Orbit shapefiles** (`data/external/swot_swath/`): calval and science orbit swath geometries. These are the source for all pass predictions.
+- **Orbit shapefiles** (`data/external/swot_swath/`, Git LFS): calval and science orbit swath geometries, and the science nadir track. These are the source for all pass predictions.
 - **EEZ boundaries** (`data/external/eez/eez_boundaries_v12.shp`): Exclusive Economic Zone boundaries displayed as an optional map layer. The `DOC_DATE` column is dropped during loading.
 - **Processed data** (`data/processed/`): Contains exported KML files (not used by the app itself).
 
 ## Domain Concepts
 
 - **Calval orbit**: Calibration/validation orbit phase with ~0.99349-day cycle period, starting 2023-01-15.
-- **Science orbit**: Science phase with ~20.864549-day cycle period. Passes are dissolved by ID_PASS.
+- **Science orbit**: Science phase, 584 passes per cycle. The nominal 20.864549-day period drifts ~7.7 s/cycle from reality; the app uses 3086.8232 s/pass (20.864638-day cycle) fitted to real data (max error ~3 s through Dec 2026). Passes are dissolved by ID_PASS.
+- **Nadir time**: nadir-track vertices are samples of a continuous 30 s grid (on the file's nominal clock, 3086.8105 s/pass); grid sample 0 is reached `NADIR_TIME_SHIFT` (28.9 s) after the real pass start. Predicted nadir times match real nadir-altimeter times within ~2.5 s.
 - Opacity values in the map depend on the number of days selected (<=4 days: higher opacity).
 - Maximum user-selectable range is 100 days.
+
+## Contributions
+
+Parts of this project were developed with the help of Claude Code (Anthropic). Commits do not carry co-author trailers.

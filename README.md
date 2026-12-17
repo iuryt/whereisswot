@@ -39,6 +39,7 @@ The SWOT satellite provides high-resolution data critical for studying **oceanog
 
 - **Date Range Selection**: Users can select a specific start date and specify a number of days (up to 10) to track the satellite's path.
 - **Interactive Map**: The app generates a map showing the SWOT satellite's projected orbit and data collection points.
+- **Nadir Time on Hover**: Hovering along a science-orbit swath shows the predicted time the satellite nadir passes that point (validated against real SWOT nadir data to within a few seconds).
 - **Loading Spinner**: Provides feedback to users when the map is being generated.
 - **Responsive Design**: The web app is optimized for desktop and mobile devices.
 
@@ -75,7 +76,10 @@ Contributions are welcome! If you'd like to improve this project, follow these s
    ```bash
    git checkout -b feature/new-feature
    ```
-3. **Make Your Changes**
+3. **Make Your Changes** and run the tests (the orbit timing is checked against real SWOT data in `tests/data/`):
+   ```bash
+   pixi run -e test test
+   ```
 4. **Commit and Push Your Changes**
    ```bash
    git commit -m "Add new feature"
