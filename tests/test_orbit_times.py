@@ -72,6 +72,15 @@ def test_calval_nadir_time_matches_real_data(calval_starts, calval_nadir, real_c
     assert abs(errors.mean()) < 1, f"bias {errors.mean():.2f} s"
 
 
+def test_every_pass_has_a_nadir_track(orbit_data, nadir, calval_nadir):
+    """The tooltip falls back to the pass start only if a pass has no nadir track."""
+    tracks = {"science": nadir, "calval": calval_nadir}
+    assert set(orbit_data.ORBIT.unique()) == set(tracks)
+    for orbit, tr in tracks.items():
+        passes = set(orbit_data[orbit_data.ORBIT == orbit].PASS.astype(int))
+        assert passes <= set(tr), f"{orbit} passes without nadir track: {sorted(passes - set(tr))}"
+
+
 # --- internal consistency --------------------------------------------------------------
 
 def points_along(track, per_segment=8):
