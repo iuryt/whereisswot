@@ -25,6 +25,13 @@ def science_starts(orbit_data):
 
 
 @pytest.fixture(scope="session")
+def calval_starts(orbit_data):
+    """Predicted calval pass start, indexed by (CYCLE, PASS)."""
+    cv = orbit_data[orbit_data.ORBIT == "calval"]
+    return cv.drop_duplicates(["CYCLE", "PASS"]).set_index(["CYCLE", "PASS"]).TIME
+
+
+@pytest.fixture(scope="session")
 def nadir():
     return tools.load_nadir_tracks()
 
@@ -32,6 +39,13 @@ def nadir():
 @pytest.fixture(scope="session")
 def real_pass_starts():
     df = pd.read_csv(os.path.join(DATA, "swot_pass_starts.csv"))
+    df["time_start"] = pd.to_datetime(df.time_start).dt.tz_localize(None)
+    return df
+
+
+@pytest.fixture(scope="session")
+def real_calval_pass_starts():
+    df = pd.read_csv(os.path.join(DATA, "swot_calval_pass_starts.csv"))
     df["time_start"] = pd.to_datetime(df.time_start).dt.tz_localize(None)
     return df
 

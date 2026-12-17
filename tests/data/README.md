@@ -7,6 +7,7 @@ offline from these files.
 | File | Content |
 |---|---|
 | `swot_pass_starts.csv` | Start time of 1089 science passes (cycles 1–59, Jul 2023 – Dec 2026), parsed from the names/metadata of the nadir-altimeter granules in NASA CMR. |
+| `swot_calval_pass_starts.csv` | Start time of 706 calval passes (cycles 402–578, Jan – Jul 2023), from the same source. |
 | `swot_nadir_points.csv` | Real nadir `time` (UTC), `latitude`, `longitude` from 10 granules (one ascending and one descending pass in cycles 2, 16, 33, 46, 59), every 10th ~1 Hz sample. |
 | `swot_nadir_granules.csv` | The granules the nadir points come from. |
 
@@ -35,4 +36,5 @@ Pass start times need no login. The nadir points need an Earthdata login in `~/.
 
 After adding new cycles, run `pixi run -e test test`. If the timing tests fail, the orbit
 has drifted from the linear model in `tools.py` (e.g. after a manoeuvre) and
-`SCIENCE_EPOCH` / `SCIENCE_PASS_SECONDS` / `NADIR_TIME_SHIFT` need to be refitted.
+`SCIENCE_EPOCH` / `SCIENCE_PASS_SECONDS` / `NADIR_TIME_SHIFT` need to be refitted
+(`CALVAL_EPOCH` / `CALVAL_PASS_SECONDS` for the calval orbit).

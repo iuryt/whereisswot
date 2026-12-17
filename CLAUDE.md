@@ -30,7 +30,7 @@ Render (free tier) serves a redirect only — preserves the old `whereisswot.onr
 pixi run -e test test            # pytest (+ Node for the JS tooltip parity test)
 ```
 
-`tests/test_orbit_times.py` checks the predicted science timing against real SWOT data in `tests/data/` (pass start times from 1089 granules, nadir time/lat/lon from 10 granules) and checks the nadir-time model for internal consistency. The fixtures are regenerated with `pixi run -e fetch fetch-validation-data` (needs an Earthdata login in `~/.netrc`); see `tests/data/README.md`. No linter is configured.
+`tests/test_orbit_times.py` checks the predicted science timing against real SWOT data in `tests/data/` (science and calval pass start times, nadir time/lat/lon from 10 granules) and checks the nadir-time model for internal consistency. The fixtures are regenerated with `pixi run -e fetch fetch-validation-data` (needs an Earthdata login in `~/.netrc`); see `tests/data/README.md`. No linter is configured.
 
 The `test` and `fetch` pixi environments are not installed in the Docker image (it runs `pixi install --locked` for the default environment only), but `pixi.lock` must stay in sync after changing them.
 
@@ -39,7 +39,7 @@ The `test` and `fetch` pixi environments are not installed in the Docker image (
 The app has two Python files:
 
 - **`tools.py`** — Data processing and map creation:
-  - `process_orbit_data()` — Loads calval and science orbit shapefiles from `data/external/swot_swath/`, then generates predicted pass times for many cycles. Science pass starts are `SCIENCE_EPOCH + n * SCIENCE_PASS_SECONDS` (n = global pass index), constants fitted to real pass times. Returns a single concatenated DataFrame with columns: TIME, CYCLE, ORBIT ("calval"/"science"), PASS, and geometry.
+  - `process_orbit_data()` — Loads calval and science orbit shapefiles from `data/external/swot_swath/`, then generates predicted pass times for many cycles. Pass starts are `EPOCH + n * PASS_SECONDS` (n = global pass index) for each orbit, with constants fitted to real pass times. Returns a single concatenated DataFrame with columns: TIME, CYCLE, ORBIT ("calval"/"science"), PASS, and geometry.
   - `load_nadir_tracks()` — Loads the science nadir ground track with a time offset (seconds after pass start) for every vertex.
   - `nadir_offset()` / `NADIR_JS` — The same nadir-time lookup in Python (reference, tests) and JavaScript (map tooltip): snap a point onto the pass's nadir track and interpolate the time.
   - `create_map()` — Filters the pre-computed orbit data by a date range, groups passes by geometry, builds a Folium map colored by "days from start", optionally overlays EEZ boundaries, and adds a layer control + mouse position plugin. With `nadir=`, the swath tooltip shows the predicted nadir time under the cursor (`NadirTimeTooltip`).
@@ -57,7 +57,7 @@ The app has two Python files:
 
 ## Domain Concepts
 
-- **Calval orbit**: Calibration/validation orbit phase with ~0.99349-day cycle period, starting 2023-01-15.
+- **Calval orbit**: Calibration/validation orbit phase (Jan – Jul 2023, cycles 401–578), 28 passes per cycle. Pass starts are `CALVAL_EPOCH + n * CALVAL_PASS_SECONDS` (3065.6358 s/pass, 0.993493-day cycle), fitted to 706 real passes (max error ~5 s). No nadir file, so the tooltip shows no nadir time for calval.
 - **Science orbit**: Science phase, 584 passes per cycle. The nominal 20.864549-day period drifts ~7.7 s/cycle from reality; the app uses 3086.8232 s/pass (20.864638-day cycle) fitted to real data (max error ~3 s through Dec 2026). Passes are dissolved by ID_PASS.
 - **Nadir time**: nadir-track vertices are samples of a continuous 30 s grid (on the file's nominal clock, 3086.8105 s/pass); grid sample 0 is reached `NADIR_TIME_SHIFT` (28.9 s) after the real pass start. Predicted nadir times match real nadir-altimeter times within ~2.5 s.
 - Opacity values in the map depend on the number of days selected (<=4 days: higher opacity).

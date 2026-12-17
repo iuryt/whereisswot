@@ -2,8 +2,9 @@
 Builds the real-SWOT validation fixtures used by the tests in tests/.
 
 Outputs (small CSVs, committed to the repo):
-  tests/data/swot_pass_starts.csv   real start/end time of science passes, from the
-                                    names of PO.DAAC nadir-altimeter granules (CMR, no login)
+  tests/data/swot_pass_starts.csv   real start time of science passes, from the names of
+                                    PO.DAAC nadir-altimeter granules (CMR, no login)
+  tests/data/swot_calval_pass_starts.csv  the same for the calval orbit (Jan - Jul 2023)
   tests/data/swot_nadir_points.csv  real nadir time/lat/lon (every 10th ~1 Hz sample) of a
                                     few passes in different cycles, from the granule files
                                     (needs an Earthdata login in ~/.netrc)
@@ -14,7 +15,7 @@ Run with:  pixi run -e fetch fetch-validation-data [--cycles 2 16 33 46 59]
 import argparse
 import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import earthaccess
 import pandas as pd
@@ -28,15 +29,15 @@ NAME = re.compile(r"_2PsP(\d{3})_(\d{3})_")
 OUT_DIR = os.path.join(os.path.dirname(__file__), "..", "tests", "data")
 
 
-def pass_starts(first=date(2023, 7, 26), last=None, every_days=17):
-    """Real pass start/end times: one 12 h window every `every_days` days."""
+def pass_starts(first=date(2023, 7, 26), last=None, every_days=17, hours=12):
+    """Real pass start times: one `hours`-long window every `every_days` days."""
     last = last or date.today()
     rows, d = {}, first
     while d < last:
         for coll in COLLECTIONS:
             feed = requests.get(CMR, timeout=60, params={
-                "short_name": coll, "page_size": 50,
-                "temporal": f"{d}T00:00:00Z,{d}T12:00:00Z"}).json()["feed"]["entry"]
+                "short_name": coll, "page_size": 100,
+                "temporal": f"{d}T00:00:00Z,{(datetime(d.year, d.month, d.day) + timedelta(hours=hours)):%Y-%m-%dT%H:%M:%SZ}"}).json()["feed"]["entry"]
             for g in feed:
                 m = NAME.search(g["title"])
                 if m:
@@ -89,6 +90,10 @@ def main():
     starts = pass_starts()
     starts.to_csv(os.path.join(OUT_DIR, "swot_pass_starts.csv"), index=False)
     print(f"{len(starts)} pass start times, cycles {starts.cycle.min()}-{starts.cycle.max()}")
+
+    calval = pass_starts(first=date(2023, 1, 16), last=date(2023, 7, 12), every_days=7, hours=24)
+    calval.to_csv(os.path.join(OUT_DIR, "swot_calval_pass_starts.csv"), index=False)
+    print(f"{len(calval)} calval pass start times, cycles {calval.cycle.min()}-{calval.cycle.max()}")
 
     pts, granules = nadir_points(starts, args.cycles, args.cache_dir)
     pts.to_csv(os.path.join(OUT_DIR, "swot_nadir_points.csv"), index=False)

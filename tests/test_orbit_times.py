@@ -32,6 +32,16 @@ def test_pass_starts_match_real_data(science_starts, real_pass_starts):
     assert abs(err.mean()) < 1, f"bias {err.mean():.2f} s"
 
 
+def test_calval_pass_starts_match_real_data(calval_starts, real_calval_pass_starts):
+    """Same as above for the calval orbit (Jan - Jul 2023)."""
+    real = real_calval_pass_starts.set_index(["cycle", "pass"]).time_start
+    missing = real.index.difference(calval_starts.index)
+    assert missing.empty, f"cycles/passes not predicted: {list(missing[:5])}"
+    err = seconds(calval_starts.loc[real.index].values - real.values)
+    assert np.abs(err).max() < 6, f"max |error| {np.abs(err).max():.1f} s"
+    assert abs(err.mean()) < 1, f"bias {err.mean():.2f} s"
+
+
 def test_nadir_time_matches_real_data(science_starts, nadir, real_nadir_points):
     """Predicted nadir time at each real nadir position vs the real measurement time."""
     errors = []

@@ -15,6 +15,11 @@ from folium.plugins import MousePosition
 SCIENCE_EPOCH = pd.Timestamp("2023-07-21T05:33:48.14")  # start of cycle 1, pass 1 (UTC)
 SCIENCE_PASS_SECONDS = 3086.8232                        # 584 passes -> 20.864638-day cycle
 
+# Calval-orbit timeline (Jan - Jul 2023), fitted to the start times of 706 real calval passes
+# (cycles 402-578, PO.DAAC NALT granule names): residual std 2.0 s, max 4.7 s.
+CALVAL_EPOCH = pd.Timestamp("2023-01-15T09:26:08.50")  # start of cycle 401, pass 1 (UTC)
+CALVAL_PASS_SECONDS = 3065.6358                        # 28 passes -> 0.993493-day cycle
+
 # Nadir track vertices lie on a 30 s time grid that runs continuously through the cycle.
 NADIR_STEP_SECONDS = 30
 # Pass spacing on the nadir file's own clock (its nominal 20.864549-day cycle / 584).
@@ -226,23 +231,18 @@ def process_orbit_data(num_cycles_calval=178, num_cycles_science=65):
             - ORBIT: The type of orbit ("calval" or "science").
             - PASS: The pass ID (renamed from "ID_PASS").
     """
-    # Constants
-    delta_calval = timedelta(days=0.99349)
-
-    # Start dates
-    start_date_calval = datetime(2023, 1, 15, 6, 1, 50) + timedelta(hours=3.42)
-
     # Load and preprocess calval shapefile
     gdf_calval = gpd.read_file("data/external/swot_swath/swot_calval_orbit_june2015-v2_swath.shp")
-    gdf_calval["TIME"] = start_date_calval + pd.to_timedelta(gdf_calval["START_TIME"])
     gdf_calval = gdf_calval.drop(columns=["START_TIME"])
+    calval_pass_index = gdf_calval["ID_PASS"].astype(int).values - 1
 
-    # Generate predicted data for calval
+    # Generate predicted data for calval (cycles 401 .. 400 + num_cycles_calval)
     predicted_calval = []
-    for i in range(0, num_cycles_calval):
+    for cycle in range(401, 401 + num_cycles_calval):
         gdf_copy = gdf_calval.copy()
-        gdf_copy["TIME"] = gdf_copy["TIME"] + i * delta_calval
-        gdf_copy["CYCLE"] = i + 401
+        n = (cycle - 401) * 28 + calval_pass_index
+        gdf_copy["TIME"] = CALVAL_EPOCH + pd.to_timedelta(n * CALVAL_PASS_SECONDS, unit="s")
+        gdf_copy["CYCLE"] = cycle
         predicted_calval.append(gdf_copy)
     predicted_calval = pd.concat(predicted_calval).reset_index(drop=True)
     predicted_calval["ORBIT"] = "calval"
