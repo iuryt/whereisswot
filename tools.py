@@ -231,9 +231,10 @@ class NadirTimeTooltip(MacroElement):
                 });
                 out += row("Nadir time<br><small>(predicted)</small>", lines.join("<br>"));
             } else {
-                out += row("Nadir time", "<i>n/a</i>");
+                // no nadir track for this pass: fall back to the pass start time
+                out += row("Pass start", p.TIME);
             }
-            out += row("Pass start", p.TIME) + row(DAYS_FIELD, p[DAYS_FIELD]) +
+            out += row(DAYS_FIELD, p[DAYS_FIELD]) +
                    row("PASS", p.PASS) + row("CYCLE", p.CYCLE) + row("ORBIT", p.ORBIT);
             return out + "</table>";
         }
