@@ -1,8 +1,210 @@
+import json
 from datetime import datetime, timedelta
+import numpy as np
 import pandas as pd
 import geopandas as gpd
 import folium
+from branca.element import MacroElement
+from jinja2 import Template
+from pyproj import Geod
 from folium.plugins import MousePosition
+
+# Science-orbit timeline, fitted to the start times of 1089 real SWOT passes (cycles 1-59,
+# Jul 2023 - Dec 2026, from PO.DAAC NALT granule names): residual std 1.2 s, max 3.4 s.
+# The nominal 20.864549-day cycle is ~7.7 s/cycle too short.
+SCIENCE_EPOCH = pd.Timestamp("2023-07-21T05:33:48.14")  # start of cycle 1, pass 1 (UTC)
+SCIENCE_PASS_SECONDS = 3086.8232                        # 584 passes -> 20.864638-day cycle
+
+# Nadir track vertices lie on a 30 s time grid that runs continuously through the cycle.
+NADIR_STEP_SECONDS = 30
+# Pass spacing on the nadir file's own clock (its nominal 20.864549-day cycle / 584).
+NADIR_FILE_PASS_SECONDS = 20.864549 * 86400 / 584
+# Grid sample 0 is reached this long after the real pass start. Fitted against real SWOT
+# nadir altimeter positions/times (10 passes, cycles 2-59).
+NADIR_TIME_SHIFT = 28.9
+
+
+def load_nadir_tracks(path="data/external/swot_swath/swot_science_orbit_sept2015-v2_nadir.shp"):
+    """
+    Loads the science-orbit nadir ground track with a time for every vertex.
+
+    The nadir vertices are samples of a single 30 s time grid that continues across
+    passes (pass 1 vertex 0 = cycle start). A pass either starts on the previous
+    pass's last grid vertex, or with an inserted off-grid vertex at the pass boundary
+    followed by a short (10 or 20 s) first segment. Passes crossing the antimeridian
+    are stored as two LineStrings with a synthetic vertex at +/-180 deg; those are dropped.
+
+    Returns:
+        dict: {pass_id (int): {"c": [[lon, lat], ...] rounded to 3 decimals,
+                               "t": [seconds after the pass start used by
+                                     process_orbit_data, one per vertex]}}
+    """
+    geod = Geod(ellps="WGS84")
+    gdf = gpd.read_file(path)
+    tracks = {}
+    grid_t = 0.0  # cycle time of the last on-grid vertex of the previous pass
+    for pass_id, rows in sorted(gdf.groupby("ID_PASS"), key=lambda x: x[0]):
+        parts = [np.asarray(g.coords) for g in rows.geometry]
+        if len(parts) == 1:
+            coords = parts[0]
+        else:
+            # Order so the part ending at the antimeridian comes first
+            if abs(parts[0][0, 0]) > 179.99:
+                parts = parts[::-1]
+            coords = np.vstack([parts[0][:-1], parts[1][1:]])
+
+        seg = geod.line_lengths(coords[:, 0], coords[:, 1])
+        ratio = seg[0] / seg[1]
+        if ratio < 0.97:
+            # vertex 0 is an inserted boundary point; vertex 1 is the next grid sample
+            t1 = grid_t + NADIR_STEP_SECONDS
+            times = np.concatenate([[t1 - ratio * NADIR_STEP_SECONDS],
+                                    t1 + NADIR_STEP_SECONDS * np.arange(len(coords) - 1)])
+        else:
+            # vertex 0 is the previous pass's last grid sample
+            times = grid_t + NADIR_STEP_SECONDS * np.arange(len(coords))
+        grid_t = times[-1]
+
+        pass_start = (int(pass_id) - 1) * NADIR_FILE_PASS_SECONDS
+        tracks[int(pass_id)] = {
+            "c": np.round(coords, 3).tolist(),
+            "t": np.round(times - pass_start + NADIR_TIME_SHIFT, 1).tolist(),
+        }
+    return tracks
+
+
+# Client-side nadir-time lookup. Kept as a standalone function so tests can run it in Node
+# and compare it with nadir_offset() below.
+NADIR_JS = """
+function nadirTimeFinder(NADIR) {
+    var D2R = Math.PI / 180;
+    var cache = {};
+    function vec(lon, lat) {
+        var c = Math.cos(lat * D2R);
+        return [c * Math.cos(lon * D2R), c * Math.sin(lon * D2R), Math.sin(lat * D2R)];
+    }
+    function track(pass) {
+        if (!(pass in cache)) {
+            var t = NADIR[pass];
+            cache[pass] = t ? { v: t.c.map(function (p) { return vec(p[0], p[1]); }), t: t.t } : null;
+        }
+        return cache[pass];
+    }
+    // Seconds after pass start at the point on the pass's nadir track closest to (lat, lon)
+    return function nadirOffset(pass, lat, lon) {
+        var tr = track(pass);
+        if (!tr || tr.v.length < 2) return null;
+        var v = tr.v, q = vec(lon, lat), best = Infinity, off = null;
+        for (var i = 0; i < v.length - 1; i++) {
+            var a = v[i], b = v[i + 1];
+            var ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            var aq = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
+            var L = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+            var tu = L > 0 ? (aq[0] * ab[0] + aq[1] * ab[1] + aq[2] * ab[2]) / L : 0;
+            var t = Math.max(0, Math.min(1, tu));
+            var dx = aq[0] - t * ab[0], dy = aq[1] - t * ab[1], dz = aq[2] - t * ab[2];
+            var d = dx * dx + dy * dy + dz * dz;
+            if (d < best) {
+                best = d;
+                // beyond the first/last vertex, extrapolate along the end segment
+                var te = (i === 0 && tu < 0) || (i === v.length - 2 && tu > 1) ? tu : t;
+                off = tr.t[i] + te * (tr.t[i + 1] - tr.t[i]);
+            }
+        }
+        return off;
+    };
+}
+"""
+
+
+def _unit_vectors(lon, lat):
+    lon, lat = np.radians(lon), np.radians(lat)
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
+
+
+def nadir_offset(track, lat, lon):
+    """
+    Python reference of the NADIR_JS lookup (same algorithm, vectorized over points).
+
+    Args:
+        track (dict): one entry of load_nadir_tracks(), {"c": [[lon, lat], ...], "t": [...]}.
+        lat, lon (float or array): cursor position(s) in degrees.
+
+    Returns:
+        numpy.ndarray: seconds after the pass start (as in process_orbit_data) at which the
+        satellite nadir is closest to each point.
+    """
+    c, tt = np.asarray(track["c"], float), np.asarray(track["t"], float)
+    v = _unit_vectors(c[:, 0], c[:, 1])
+    q = _unit_vectors(np.atleast_1d(lon), np.atleast_1d(lat))
+    a, ab = v[:-1], v[1:] - v[:-1]
+    aq = q[:, None, :] - a[None]
+    tu = (aq * ab).sum(-1) / (ab * ab).sum(-1)
+    t = np.clip(tu, 0, 1)
+    d = ((aq - t[..., None] * ab) ** 2).sum(-1)
+    i = d.argmin(1)
+    rows = np.arange(len(i))
+    tu, t = tu[rows, i], t[rows, i]
+    ext = ((i == 0) & (tu < 0)) | ((i == len(c) - 2) & (tu > 1))
+    te = np.where(ext, tu, t)
+    return tt[i] + te * (tt[i + 1] - tt[i])
+
+
+class NadirTimeTooltip(MacroElement):
+    """
+    Replaces the swath tooltip with one that, on mouse move, snaps the cursor onto
+    the pass's nadir track and shows the predicted time the satellite is abeam.
+    """
+    _template = Template("""
+    {% macro script(this, kwargs) %}
+    (function () {
+        {{ this.core }}
+        var nadirOffset = nadirTimeFinder({{ this.tracks }});
+        var DAYS_FIELD = {{ this.days_field }};
+
+        function fmt(sec) {
+            return new Date(sec * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC";
+        }
+        function split(s) { return String(s).split(", "); }
+        function row(k, v) {
+            return "<tr><th style='text-align:left;padding-right:8px'>" + k + "</th><td>" + v + "</td></tr>";
+        }
+        function html(p, latlng) {
+            var orbits = split(p.ORBIT), cycles = split(p.CYCLE), starts = split(p._T0);
+            var out = "<table>";
+            var off = orbits[0] === "science" ? nadirOffset(p.PASS, latlng.lat, latlng.lng) : null;
+            if (off !== null) {
+                var lines = starts.map(function (s, j) {
+                    var label = starts.length > 1 ? " <small>(cycle " + cycles[j] + ")</small>" : "";
+                    return "<b>" + fmt(Number(s) + off) + "</b>" + label;
+                });
+                out += row("Nadir time<br><small>(predicted)</small>", lines.join("<br>"));
+            } else {
+                out += row("Nadir time", "<i>n/a for calval orbit</i>");
+            }
+            out += row("Pass start", p.TIME) + row(DAYS_FIELD, p[DAYS_FIELD]) +
+                   row("PASS", p.PASS) + row("CYCLE", p.CYCLE) + row("ORBIT", p.ORBIT);
+            return out + "</table>";
+        }
+
+        {{ this.layer_name }}.eachLayer(function (layer) {
+            layer.bindTooltip(" ", { sticky: true });
+            layer.on("mousemove", function (e) {
+                layer.setTooltipContent(html(layer.feature.properties, e.latlng));
+            });
+        });
+    })();
+    {% endmacro %}
+    """)
+
+    def __init__(self, layer, tracks, days_field):
+        super().__init__()
+        self._name = "NadirTimeTooltip"
+        self.layer_name = layer.get_name()
+        self.core = NADIR_JS
+        self.tracks = json.dumps(tracks, separators=(",", ":"))
+        self.days_field = json.dumps(days_field)
+
 
 def process_orbit_data(num_cycles_calval=178, num_cycles_science=65):
     """
@@ -26,8 +228,6 @@ def process_orbit_data(num_cycles_calval=178, num_cycles_science=65):
     """
     # Constants
     delta_calval = timedelta(days=0.99349)
-    delta_science = timedelta(days=20.864549)
-    dif = round((20.864549 / 584) * 86400, 1)
 
     # Start dates
     start_date_calval = datetime(2023, 1, 15, 6, 1, 50) + timedelta(hours=3.42)
@@ -53,23 +253,18 @@ def process_orbit_data(num_cycles_calval=178, num_cycles_science=65):
         .dissolve(by="ID_PASS")
         .reset_index()
     )
-    gdf_science["TIME"] = pd.date_range(
-        start=calculate_time(gdf_science["START_TIME"].min(), 0),
-        freq=f"{dif}s",
-        periods=gdf_science.shape[0]
-    )
     gdf_science = gdf_science.drop(columns=["START_TIME"])
+    pass_index = gdf_science["ID_PASS"].astype(int).values - 1
 
-    # Generate predicted data for science
+    # Generate predicted data for science (cycles 1 .. num_cycles_science + 1)
     predicted_science = []
-    for i in range(1, num_cycles_science + 1):
+    for cycle in range(1, num_cycles_science + 2):
         gdf_copy = gdf_science.copy()
-        gdf_copy["TIME"] = gdf_copy["TIME"] + i * delta_science
-        gdf_copy["CYCLE"] = i + 1
+        n = (cycle - 1) * 584 + pass_index
+        gdf_copy["TIME"] = SCIENCE_EPOCH + pd.to_timedelta(n * SCIENCE_PASS_SECONDS, unit="s")
+        gdf_copy["CYCLE"] = cycle
         predicted_science.append(gdf_copy)
     predicted_science = pd.concat(predicted_science).reset_index(drop=True)
-    # convert from datetime64[ns, UTC] to datetime64[ns]
-    predicted_science["TIME"] = predicted_science["TIME"].dt.tz_localize(None)
     predicted_science["ORBIT"] = "science"
 
     # Concatenate calval and science data
@@ -78,19 +273,7 @@ def process_orbit_data(num_cycles_calval=178, num_cycles_science=65):
     return all_data
 
 
-def calculate_time(start_time, index, reference_timestamp = pd.Timestamp("2023-07-21T05:33:45.768", tz="UTC")):
-    """
-    Calculates the exact time for each geometry feature based on its START_TIME and index.
-    """
-    _, day_num, time_str = start_time.split(" ", 2)
-    days = int(day_num)
-    time_parts = list(map(int, time_str.split(":")))
-    delta = timedelta(days=days-1, hours=time_parts[0], minutes=time_parts[1], seconds=time_parts[2] + index * 30)
-    
-    return delta + reference_timestamp
-
-
-def create_map(start_date, end_date, orbit_data, opacity=0.2, fill_opacity=0.1, eez=None):
+def create_map(start_date, end_date, orbit_data, opacity=0.2, fill_opacity=0.1, eez=None, nadir=None):
     """
     Creates and returns a map object and the filtered data based on the date range.
 
@@ -98,6 +281,8 @@ def create_map(start_date, end_date, orbit_data, opacity=0.2, fill_opacity=0.1, 
     - start_date (pd.Timestamp): The start date for filtering.
     - end_date (pd.Timestamp): The end date for filtering.
     - orbit_data (pd.DataFrame): The orbit data to filter and map.
+    - nadir (dict, optional): Science nadir tracks from load_nadir_tracks(). When
+      given, hovering a swath shows the predicted nadir time at the cursor.
 
     Returns:
     - tuple: (map_object, selected)
@@ -106,7 +291,7 @@ def create_map(start_date, end_date, orbit_data, opacity=0.2, fill_opacity=0.1, 
     """
 
     # Filter for the range provided by the user
-    selected = orbit_data[(orbit_data["TIME"] >= start_date) & (orbit_data["TIME"] <= end_date)]
+    selected = orbit_data[(orbit_data["TIME"] >= start_date) & (orbit_data["TIME"] <= end_date)].copy()
 
     if len(selected) == 0:
         return None, None  # No data available for the selected date range
@@ -114,6 +299,9 @@ def create_map(start_date, end_date, orbit_data, opacity=0.2, fill_opacity=0.1, 
     # Calculate the days from the initial date
     init = f"{selected.TIME.min().round('D')}".split()[0]
     selected[f"DAYS from {init}"] = (selected.TIME - selected.TIME.min()).dt.days
+
+    # Pass start as UNIX seconds, used client-side to compute nadir times
+    selected["_T0"] = ((selected["TIME"] - pd.Timestamp("1970-01-01")) / pd.Timedelta("1s")).round(1)
 
     # Format TIME column to show only date and time
     selected["TIME"] = selected["TIME"].dt.strftime("%Y-%m-%d %H:%M")
@@ -129,12 +317,21 @@ def create_map(start_date, end_date, orbit_data, opacity=0.2, fill_opacity=0.1, 
     map_object = selected.explore(
         column=f"DAYS from {init}",  # Color by the calculated days difference
         cmap="Spectral",             # Use a color map
-        tooltip=["TIME", f"DAYS from {init}", "PASS", "CYCLE", "ORBIT"],  # Show time and days in tooltips
+        tooltip=False if nadir is not None else ["TIME", f"DAYS from {init}", "PASS", "CYCLE", "ORBIT"],
         zoom_start=3,
         style_kwds=dict(weight=1, opacity=opacity, fillOpacity=fill_opacity),  # Set polygon/line opacity
         control=True,
         name="SWOT Pass",
     )
+
+    if nadir is not None:
+        swath_layer = next(
+            child for child in map_object._children.values()
+            if isinstance(child, folium.GeoJson) and child.layer_name == "SWOT Pass"
+        )
+        passes = {int(p) for p, o in zip(selected["PASS"], selected["ORBIT"]) if o.startswith("science")}
+        tracks = {p: nadir[p] for p in passes if p in nadir}
+        NadirTimeTooltip(swath_layer, tracks, f"DAYS from {init}").add_to(map_object)
 
     if eez is not None:
         # map_object = eez.explore(m=map_object, color="gray", name="EEZ", style_kwds={"weight": 1.5}, tooltip=["LINE_NAME"], control=True)
