@@ -5,7 +5,7 @@ from flask import Flask, abort, render_template, request, send_file, url_for
 import geopandas as gpd
 import pandas as pd
 from datetime import timedelta, datetime
-from tools import process_orbit_data, create_map, load_nadir_tracks
+from tools import process_orbit_data, create_map, load_nadir_tracks, load_calval_nadir_tracks
 
 app = Flask(__name__)
 MAP_CACHE_DIR = "/tmp/whereisswot-maps"
@@ -13,7 +13,7 @@ MAP_MAX_AGE_SECONDS = 3600
 GA_MEASUREMENT_ID = os.getenv("GA_MEASUREMENT_ID")
 
 orbit_data = process_orbit_data()
-nadir_tracks = load_nadir_tracks()
+nadir_tracks = {"science": load_nadir_tracks(), "calval": load_calval_nadir_tracks()}
 eez = gpd.read_file('data/external/eez/eez_boundaries_v12.shp').drop(columns=["DOC_DATE"])
 
 

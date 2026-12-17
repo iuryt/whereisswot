@@ -37,6 +37,11 @@ def nadir():
 
 
 @pytest.fixture(scope="session")
+def calval_nadir():
+    return tools.load_calval_nadir_tracks()
+
+
+@pytest.fixture(scope="session")
 def real_pass_starts():
     df = pd.read_csv(os.path.join(DATA, "swot_pass_starts.csv"))
     df["time_start"] = pd.to_datetime(df.time_start).dt.tz_localize(None)
@@ -53,3 +58,8 @@ def real_calval_pass_starts():
 @pytest.fixture(scope="session")
 def real_nadir_points():
     return pd.read_csv(os.path.join(DATA, "swot_nadir_points.csv"), parse_dates=["time"])
+
+
+@pytest.fixture(scope="session")
+def real_calval_nadir_points():
+    return pd.read_csv(os.path.join(DATA, "swot_calval_nadir_points.csv"), parse_dates=["time"])

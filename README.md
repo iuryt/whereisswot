@@ -39,7 +39,7 @@ The SWOT satellite provides high-resolution data critical for studying **oceanog
 
 - **Date Range Selection**: Users can select a specific start date and specify a number of days (up to 10) to track the satellite's path.
 - **Interactive Map**: The app generates a map showing the SWOT satellite's projected orbit and data collection points.
-- **Nadir Time on Hover**: Hovering along a science-orbit swath shows the predicted time the satellite nadir passes that point (validated against real SWOT nadir data to within a few seconds).
+- **Nadir Time on Hover**: Hovering along a swath (science or calval orbit) shows the predicted time the satellite nadir passes that point (validated against real SWOT nadir data to within a few seconds).
 - **Loading Spinner**: Provides feedback to users when the map is being generated.
 - **Responsive Design**: The web app is optimized for desktop and mobile devices.
 

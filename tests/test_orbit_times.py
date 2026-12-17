@@ -3,6 +3,7 @@ Checks of the predicted science-orbit timing: against real SWOT data (tests/data
 for internal consistency of the nadir-time model used by the map tooltip.
 """
 import json
+import re
 import shutil
 import subprocess
 
@@ -57,6 +58,20 @@ def test_nadir_time_matches_real_data(science_starts, nadir, real_nadir_points):
     assert abs(errors.mean()) < 1, f"bias {errors.mean():.2f} s"
 
 
+def test_calval_nadir_time_matches_real_data(calval_starts, calval_nadir, real_calval_nadir_points):
+    """Calval nadir track (built from cycles 520 and 560) vs real nadir data of other cycles."""
+    errors = []
+    for (cycle, pass_id), g in real_calval_nadir_points.groupby(["cycle", "pass"]):
+        off = tools.nadir_offset(calval_nadir[pass_id], g.lat.values, g.lon.values)
+        pred = calval_starts[(cycle, pass_id)] + pd.to_timedelta(off, unit="s")
+        err = seconds(pred - g.time.values)
+        assert np.abs(err).max() < 6, f"cycle {cycle} pass {pass_id}: max |error| {np.abs(err).max():.1f} s"
+        assert np.ptp(err) < 1, f"cycle {cycle} pass {pass_id}: error spread {np.ptp(err):.2f} s"
+        errors.append(err)
+    errors = np.concatenate(errors)
+    assert abs(errors.mean()) < 1, f"bias {errors.mean():.2f} s"
+
+
 # --- internal consistency --------------------------------------------------------------
 
 def points_along(track, per_segment=8):
@@ -81,6 +96,22 @@ def test_nadir_time_increases_along_track(nadir, pass_id):
     core = np.abs(lat[:-1]) < 70
     direction = np.sign(np.diff(lat))[core]
     assert np.all(direction == (1 if pass_id % 2 else -1))
+
+
+@pytest.mark.parametrize("pass_id", range(1, 29))
+def test_calval_nadir_time_increases_along_track(calval_nadir, pass_id):
+    track = calval_nadir[pass_id]
+    assert np.all(np.diff(track["t"]) > 0)
+    pts = points_along(track, per_segment=4)
+    off = tools.nadir_offset(track, pts[:, 1], pts[:, 0])
+    assert np.all(np.diff(off) > 0), "time must increase along the track"
+    lat = pts[:, 1]
+    core = np.abs(lat[:-1]) < 70
+    assert np.all(np.sign(np.diff(lat))[core] == (1 if pass_id % 2 else -1))
+    # the real track covers the whole pass, pole to pole. The altimeter loses lock over some
+    # land in every cycle (pass 6 has a 140 s hole over Australia); bridging a 140 s hole
+    # costs < 0.25 s, so allow up to 180 s.
+    assert track["t"][0] < 60 and np.max(np.diff(track["t"])) < 180
 
 
 @pytest.mark.parametrize("pass_id", [3, 100, 415])
@@ -140,9 +171,12 @@ console.log(JSON.stringify(cases.map(function (c) {{ return f(c[0], c[1], c[2]);
     assert np.abs(js - py).max() < 1e-6
 
 
-def test_map_has_nadir_tooltip(orbit_data, nadir):
-    start = pd.Timestamp("2026-12-17")
-    m, selected = tools.create_map(start, start + pd.Timedelta(days=2), orbit_data, nadir=nadir)
+@pytest.mark.parametrize("start, orbit", [("2026-12-17", "science"), ("2023-03-01", "calval")])
+def test_map_has_nadir_tooltip(orbit_data, nadir, calval_nadir, start, orbit):
+    start = pd.Timestamp(start)
+    m, selected = tools.create_map(start, start + pd.Timedelta(days=2), orbit_data,
+                                   nadir={"science": nadir, "calval": calval_nadir})
     html = m.get_root().render()
     assert "nadirTimeFinder" in html and "setTooltipContent" in html
+    assert re.search(rf'"{orbit}:\d+":', html), f"no {orbit} nadir track embedded in the map"
     assert "_T0" in selected.columns

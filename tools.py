@@ -78,6 +78,52 @@ def load_nadir_tracks(path="data/external/swot_swath/swot_science_orbit_sept2015
     return tracks
 
 
+def calval_pass_start(cycle, pass_id):
+    """Predicted start of a calval pass (same model as process_orbit_data)."""
+    n = (cycle - 401) * 28 + (pass_id - 1)
+    return CALVAL_EPOCH + pd.Timedelta(seconds=n * CALVAL_PASS_SECONDS)
+
+
+def load_calval_nadir_tracks(path="data/external/swot_swath/swot_calval_nadir_real.csv", every=1, max_gap=15):
+    """
+    Builds the calval nadir track, in the same format as load_nadir_tracks(), from real
+    nadir altimeter samples of all 28 passes in a few calval cycles. The calval orbit
+    repeats its ground track every day, so one track serves every calval cycle.
+
+    For each pass the cycle with the smallest data gap is used; gaps longer than
+    `max_gap` seconds are filled with the other cycles' samples, shifted to agree with
+    it where they overlap. The track is referenced to the mean of the cycles used.
+    """
+    df = pd.read_csv(path, parse_dates=["time"])
+    tracks = {}
+    for pass_id, g in df.groupby("pass"):
+        parts = []
+        for cycle, gc in g.groupby("cycle"):
+            gc = gc.sort_values("time").iloc[::every]
+            off = ((gc.time - calval_pass_start(cycle, pass_id)) / pd.Timedelta("1s")).values
+            parts.append((np.diff(off).max(), off, gc.lon.values, gc.lat.values))
+        parts.sort(key=lambda x: x[0])
+        _, off, lon, lat = parts[0]
+        shifts = [0.0]
+        for _, o2, lon2, lat2 in parts[1:]:
+            ref = {"c": np.column_stack([lon, lat]).tolist(), "t": off.tolist()}
+            shift = float(np.median(nadir_offset(ref, lat2, lon2) - o2))
+            shifts.append(shift)
+            o2 = o2 + shift
+            gaps = np.flatnonzero(np.diff(off) > max_gap)
+            fill = np.zeros(len(o2), bool)
+            for i in gaps:
+                fill |= (o2 > off[i] + 1) & (o2 < off[i + 1] - 1)
+            off = np.concatenate([off, o2[fill]])
+            lon, lat = np.concatenate([lon, lon2[fill]]), np.concatenate([lat, lat2[fill]])
+            order = np.argsort(off)
+            off, lon, lat = off[order], lon[order], lat[order]
+        off = off - np.mean(shifts)
+        tracks[int(pass_id)] = {"c": np.round(np.column_stack([lon, lat]), 3).tolist(),
+                                "t": np.round(off, 1).tolist()}
+    return tracks
+
+
 # Client-side nadir-time lookup. Kept as a standalone function so tests can run it in Node
 # and compare it with nadir_offset() below.
 NADIR_JS = """
@@ -177,7 +223,7 @@ class NadirTimeTooltip(MacroElement):
         function html(p, latlng) {
             var orbits = split(p.ORBIT), cycles = split(p.CYCLE), starts = split(p._T0);
             var out = "<table>";
-            var off = orbits[0] === "science" ? nadirOffset(p.PASS, latlng.lat, latlng.lng) : null;
+            var off = nadirOffset(orbits[0] + ":" + p.PASS, latlng.lat, latlng.lng);
             if (off !== null) {
                 var lines = starts.map(function (s, j) {
                     var label = starts.length > 1 ? " <small>(cycle " + cycles[j] + ")</small>" : "";
@@ -185,7 +231,7 @@ class NadirTimeTooltip(MacroElement):
                 });
                 out += row("Nadir time<br><small>(predicted)</small>", lines.join("<br>"));
             } else {
-                out += row("Nadir time", "<i>n/a for calval orbit</i>");
+                out += row("Nadir time", "<i>n/a</i>");
             }
             out += row("Pass start", p.TIME) + row(DAYS_FIELD, p[DAYS_FIELD]) +
                    row("PASS", p.PASS) + row("CYCLE", p.CYCLE) + row("ORBIT", p.ORBIT);
@@ -281,8 +327,9 @@ def create_map(start_date, end_date, orbit_data, opacity=0.2, fill_opacity=0.1, 
     - start_date (pd.Timestamp): The start date for filtering.
     - end_date (pd.Timestamp): The end date for filtering.
     - orbit_data (pd.DataFrame): The orbit data to filter and map.
-    - nadir (dict, optional): Science nadir tracks from load_nadir_tracks(). When
-      given, hovering a swath shows the predicted nadir time at the cursor.
+    - nadir (dict, optional): {"science": load_nadir_tracks(), "calval":
+      load_calval_nadir_tracks()} (either may be left out). When given, hovering a
+      swath shows the predicted nadir time at the cursor.
 
     Returns:
     - tuple: (map_object, selected)
@@ -329,8 +376,12 @@ def create_map(start_date, end_date, orbit_data, opacity=0.2, fill_opacity=0.1, 
             child for child in map_object._children.values()
             if isinstance(child, folium.GeoJson) and child.layer_name == "SWOT Pass"
         )
-        passes = {int(p) for p, o in zip(selected["PASS"], selected["ORBIT"]) if o.startswith("science")}
-        tracks = {p: nadir[p] for p in passes if p in nadir}
+        tracks = {}
+        for p, o in zip(selected["PASS"], selected["ORBIT"]):
+            orbit = o.split(", ")[0]
+            track = nadir.get(orbit, {}).get(int(p))
+            if track is not None:
+                tracks[f"{orbit}:{int(p)}"] = track
         NadirTimeTooltip(swath_layer, tracks, f"DAYS from {init}").add_to(map_object)
 
     if eez is not None:

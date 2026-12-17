@@ -9,7 +9,12 @@ offline from these files.
 | `swot_pass_starts.csv` | Start time of 1089 science passes (cycles 1–59, Jul 2023 – Dec 2026), parsed from the names/metadata of the nadir-altimeter granules in NASA CMR. |
 | `swot_calval_pass_starts.csv` | Start time of 706 calval passes (cycles 402–578, Jan – Jul 2023), from the same source. |
 | `swot_nadir_points.csv` | Real nadir `time` (UTC), `latitude`, `longitude` from 10 granules (one ascending and one descending pass in cycles 2, 16, 33, 46, 59), every 10th ~1 Hz sample. |
+| `swot_calval_nadir_points.csv` | The same for calval passes in cycles 409, 443, 480, 577 (not used to build the app's calval track). |
 | `swot_nadir_granules.csv` | The granules the nadir points come from. |
+
+The same script also writes the app's calval nadir track,
+`data/external/swot_swath/swot_calval_nadir_real.csv`: every 30th sample of all 28 passes in
+calval cycles 520 and 560.
 
 Downloaded on 2026-12-17.
 
